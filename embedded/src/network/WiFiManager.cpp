@@ -1,5 +1,6 @@
 #include "network/WiFiManager.h"
 
+#include <ESPmDNS.h>
 #include <WiFi.h>
 
 #include "network/ReconnectBackoff.h"
@@ -11,6 +12,20 @@ constexpr uint32_t kConnectTimeoutMs = 15000;  // give up an attempt after 15 s
 constexpr uint32_t kBackoffBaseMs = 1000;      // first retry after ~1 s
 constexpr uint32_t kBackoffMaxMs = 60000;      // cap retries at 60 s
 constexpr uint8_t kMaxBackoffAttempt = 6;      // attempt counter ceiling
+constexpr char kMdnsHostname[] = "ftank";      // -> ftank.local
+constexpr char kMdnsService[] = "http";
+constexpr char kMdnsProto[] = "tcp";
+constexpr uint16_t kMdnsHttpPort = 80;
+
+// (Re)starts mDNS advertisement. Safe to call on every WIFI_CONNECTED
+// transition, including reconnects after a drop, since a stale responder
+// must be torn down before re-binding to the (possibly new) IP.
+void advertiseMdns() {
+    MDNS.end();
+    if (MDNS.begin(kMdnsHostname)) {
+        MDNS.addService(kMdnsService, kMdnsProto, kMdnsHttpPort);
+    }
+}
 
 }  // namespace
 
@@ -53,6 +68,7 @@ void WiFiManager::update(uint32_t nowMs) {
             if (WiFi.status() == WL_CONNECTED) {
                 state_ = WifiState::kConnected;
                 attempt_ = 0;
+                advertiseMdns();
                 break;
             }
             if (nowMs - phaseStartMs_ >= kConnectTimeoutMs) {
