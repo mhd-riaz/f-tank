@@ -4,13 +4,11 @@ import type { DeviceInfo } from './schemas';
 /**
  * LAN discovery + connection probing.
  *
- * The firmware does NOT yet advertise mDNS, so the primary path is manual host
- * entry (IP shown on the device OLED). `normalizeBaseUrl` accepts forgiving
- * input and produces a safe `http://host[:port]` origin; `probeDevice` confirms
+ * The firmware advertises `ftank.local` via mDNS (E1). `normalizeBaseUrl`
+ * accepts forgiving input — including `ftank.local` — and produces a safe
+ * `http://host[:port]` origin, relying on the OS's own mDNS resolver; the app
+ * does not browse/enumerate mDNS services itself. `probeDevice` confirms
  * reachability (`/healthz`) and validates the bearer token (`/api/v1/info`).
- *
- * When firmware mDNS lands, an `ftank.local` candidate can be fed straight into
- * `probeDevice` — no other change required.
  */
 
 /** Host must be an IPv4 address or a DNS label set (e.g. `ftank.local`). */

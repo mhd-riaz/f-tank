@@ -25,6 +25,11 @@ constexpr uint8_t kOneWire = 16;
 // Buzzer / shared alert output.
 constexpr uint8_t kBuzzer = 13;
 
+// Physical factory-reset button (FR-10, E3). Active-low with internal
+// pull-up (INPUT_PULLUP) — no external pull resistor needed. GPIO4 is not a
+// boot-strapping pin and isn't used elsewhere on this board.
+constexpr uint8_t kFactoryResetButton = 4;
+
 // Generic relay channel outputs. Order defines default channel index.
 // Confirm count/assignment against the production PCB.
 constexpr uint8_t kRelayChannels[] = {26, 25, 33, 32};

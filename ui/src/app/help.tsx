@@ -6,9 +6,8 @@ import { AppCard } from '@/components/AppCard';
 import { Screen } from '@/components/Screen';
 
 /**
- * User guides / help (stub). Content is intentionally placeholder for now — the
- * product owner will supply the real guides; structure is in place to drop them
- * in as cards or link out to hosted docs later.
+ * User guides / help. Short topic cards covering the core app flows; expand
+ * or link out to hosted docs later if the list grows past a quick reference.
  */
 const TOPICS: { title: string; body: string }[] = [
   {
@@ -20,8 +19,8 @@ const TOPICS: { title: string; body: string }[] = [
     body: 'The dashboard shows live water temperature, each channel’s ON/OFF state, and any active alerts, updating in real time.',
   },
   {
-    title: 'Schedules (coming soon)',
-    body: 'You’ll be able to set daily on/off windows per channel. This arrives in an upcoming update.',
+    title: 'Setting schedules',
+    body: 'Open Schedules from the tab bar and tap a channel to edit it. Each channel supports multiple on/off time windows, and a window can be inverted to define an OFF period instead of an ON one.',
   },
 ];
 
