@@ -22,6 +22,7 @@
 #include "config/pins.h"
 #include "control/SafetyController.h"
 #include "control/ScheduleRunner.h"
+#include "control/FactoryResetButton.h"
 #include "display/DisplayManager.h"
 #include "log/EventLogger.h"
 #include "network/NetworkStore.h"
@@ -49,6 +50,7 @@ control::ScheduleRunner scheduleRunner(scheduler, channels);
 sensor::TemperatureSensor temperature(pins::kOneWire);
 alert::AlertManager alerts(pins::kBuzzer);
 control::SafetyController safety(temperature, alerts, channels, scheduleRunner);
+control::FactoryResetButton resetButton(pins::kFactoryResetButton, alerts);
 display::DisplayManager displayManager(timeService, temperature, channels, alerts);
 storage::ConfigStore configStore;
 network::NetworkStore networkStore;
@@ -195,6 +197,24 @@ void ensureDeviceToken() {
     }
 }
 
+// Wipe NVS per `scope` then reboot (FR-10). Shared by the API-triggered path
+// and the physical long-press button so the wipe sequence lives in exactly
+// one place; on reboot BLE provisioning re-advertises automatically because
+// no WiFi creds remain.
+void performFactoryReset(api::ResetScope scope) {
+    networkStore.clear();  // forget WiFi creds + device token (re-provision)
+    if (scope == api::ResetScope::kFactory) {
+        configStore.reset();  // schedules/thresholds back to factory defaults
+        eventLogger.clear();
+#if FT_FEATURE_CLOUD
+        cloudStore.clear();
+#endif
+    }
+    Serial.println("Factory reset complete; rebooting...");
+    Serial.flush();
+    ESP.restart();
+}
+
 }  // namespace
 
 void setup() {
@@ -216,6 +236,7 @@ void setup() {
     temperature.begin();
     alerts.begin();
     safety.begin();
+    resetButton.begin();
     displayManager.begin();
     // RTC/NTP alert wiring: surface a degraded clock to the user.
     alerts.set(alert::AlertId::kRtcFailure, timeErr != ftime::TimeError::kOk);
@@ -248,6 +269,7 @@ void loop() {
     timeService.update();
     temperature.update(nowMs);
     safety.update();
+    resetButton.update(nowMs);
     scheduleRunner.update(timeService.minutesSinceMidnight(), nowMs);
 
     // Service connectivity and react to WiFi up/down edges.
@@ -313,17 +335,13 @@ void loop() {
     // loop owns NVS, so it performs the wipe then reboots; on reboot, BLE
     // provisioning re-advertises automatically because no WiFi creds remain.
     if (apiServer.resetDue(nowMs)) {
-        networkStore.clear();  // forget WiFi creds + device token (re-provision)
-        if (apiServer.pendingReset() == api::ResetScope::kFactory) {
-            configStore.reset();  // schedules/thresholds back to factory defaults
-            eventLogger.clear();
-#if FT_FEATURE_CLOUD
-            cloudStore.clear();
-#endif
-        }
-        Serial.println("Factory reset complete; rebooting...");
-        Serial.flush();
-        ESP.restart();
+        performFactoryReset(apiServer.pendingReset());
+    }
+
+    // Physical long-press factory-reset button (E3, FR-10). Always a full
+    // wipe (no "forget WiFi only" gesture over hardware).
+    if (resetButton.consumeTriggered()) {
+        performFactoryReset(api::ResetScope::kFactory);
     }
 
     // Apply any config staged by the API and publish live status (AD-1).

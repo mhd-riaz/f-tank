@@ -18,6 +18,7 @@ enum class AlertId : uint8_t {
     kSensorFault,
     kRtcFailure,
     kNtpFailure,
+    kFactoryResetPending,  ///< long-press reset button counting down (E3/FR-10)
     kCount,  ///< sentinel: number of alert ids
 };
 
@@ -43,6 +44,8 @@ inline Severity severityOf(AlertId id) {
             return Severity::kWarning;
         case AlertId::kNtpFailure:
             return Severity::kInfo;
+        case AlertId::kFactoryResetPending:
+            return Severity::kWarning;  // short beeps while the hold is counting down
         default:
             return Severity::kInfo;
     }
