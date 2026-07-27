@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include "provisioning/ProvisioningSession.h"
+#include "provisioning/ScanResultsCodec.h"
 
 using provisioning::ProvisioningSession;
 using provisioning::SessionState;
@@ -107,6 +108,72 @@ void test_valid_tz_keeps_ready() {
     TEST_ASSERT_EQUAL_STRING("IST-5:30", s.tz());
 }
 
+void test_scan_results_round_trip() {
+    const char* ssids[] = {"NetworkOne", "NetworkTwo", "OpenGuest"};
+    uint8_t buf[provisioning::kScanResultsBufferSize];
+    size_t len = provisioning::encodeScanResults(ssids, 3, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(len > 0);
+
+    char decoded[provisioning::kMaxScanResults][network::kSsidSize];
+    size_t count = provisioning::decodeScanResults(buf, len, decoded, provisioning::kMaxScanResults);
+    TEST_ASSERT_EQUAL(3, count);
+    TEST_ASSERT_EQUAL_STRING("NetworkOne", decoded[0]);
+    TEST_ASSERT_EQUAL_STRING("NetworkTwo", decoded[1]);
+    TEST_ASSERT_EQUAL_STRING("OpenGuest", decoded[2]);
+}
+
+void test_scan_results_empty() {
+    uint8_t buf[provisioning::kScanResultsBufferSize];
+    size_t len = provisioning::encodeScanResults(nullptr, 0, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL(1, len);  // just the count byte
+    TEST_ASSERT_EQUAL(0, buf[0]);
+}
+
+void test_scan_results_drops_extra_entries_beyond_max() {
+    const char* ssids[provisioning::kMaxScanResults + 3];
+    char names[provisioning::kMaxScanResults + 3][8];
+    for (int i = 0; i < provisioning::kMaxScanResults + 3; ++i) {
+        snprintf(names[i], sizeof(names[i]), "N%d", i);
+        ssids[i] = names[i];
+    }
+    uint8_t buf[provisioning::kScanResultsBufferSize];
+    size_t len = provisioning::encodeScanResults(ssids, provisioning::kMaxScanResults + 3, buf,
+                                                  sizeof(buf));
+    TEST_ASSERT_TRUE(len > 0);
+    TEST_ASSERT_EQUAL(provisioning::kMaxScanResults, buf[0]);
+}
+
+void test_scan_results_truncates_oversized_ssid() {
+    char big[64];
+    for (int i = 0; i < 63; ++i)
+        big[i] = 'A';
+    big[63] = '\0';
+    const char* ssids[] = {big};
+    uint8_t buf[provisioning::kScanResultsBufferSize];
+    size_t len = provisioning::encodeScanResults(ssids, 1, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(len > 0);
+    TEST_ASSERT_EQUAL(1, buf[0]);
+    TEST_ASSERT_EQUAL(provisioning::kMaxSsidLen, buf[1]);  // truncated, not overflowed
+
+    char decoded[provisioning::kMaxScanResults][network::kSsidSize];
+    size_t count = provisioning::decodeScanResults(buf, len, decoded, provisioning::kMaxScanResults);
+    TEST_ASSERT_EQUAL(1, count);
+    TEST_ASSERT_EQUAL(provisioning::kMaxSsidLen, strlen(decoded[0]));
+}
+
+void test_scan_results_rejects_null_outbuf() {
+    const char* ssids[] = {"Net"};
+    TEST_ASSERT_EQUAL(0, provisioning::encodeScanResults(ssids, 1, nullptr, 16));
+}
+
+void test_scan_results_decode_malformed_stops_safely() {
+    uint8_t buf[3] = {1, 200, 0};  // claims a 200-byte SSID in a 3-byte buffer
+    char decoded[provisioning::kMaxScanResults][network::kSsidSize];
+    size_t count = provisioning::decodeScanResults(buf, sizeof(buf), decoded,
+                                                    provisioning::kMaxScanResults);
+    TEST_ASSERT_EQUAL(0, count);  // malformed entry rejected, no OOB read
+}
+
 }  // namespace
 
 int main(int, char**) {
@@ -121,5 +188,11 @@ int main(int, char**) {
     RUN_TEST(test_reset_recovers_after_invalid);
     RUN_TEST(test_invalid_tz_rejected);
     RUN_TEST(test_valid_tz_keeps_ready);
+    RUN_TEST(test_scan_results_round_trip);
+    RUN_TEST(test_scan_results_empty);
+    RUN_TEST(test_scan_results_drops_extra_entries_beyond_max);
+    RUN_TEST(test_scan_results_truncates_oversized_ssid);
+    RUN_TEST(test_scan_results_rejects_null_outbuf);
+    RUN_TEST(test_scan_results_decode_malformed_stops_safely);
     return UNITY_END();
 }

@@ -60,6 +60,7 @@ class BleProvisioner {
     void onPasswordWrite(const char* value);
     void onTzWrite(const char* value);
     void onApplyCommand();
+    void onScanTriggerCommand();
     void onClientConnected();
     void onClientDisconnected();
 
@@ -67,6 +68,8 @@ class BleProvisioner {
     void setupGatt();
     void teardown();
     void commit();
+    void startScan();
+    void pollScan();
 
     network::NetworkStore& netStore_;
     storage::ConfigStore& configStore_;
@@ -78,6 +81,10 @@ class BleProvisioner {
     bool teardownPending_ = false;
     uint32_t teardownAtMs_ = 0;
     ProvStatus status_ = ProvStatus::kIdle;
+
+    // WiFi scan (AD-6 SSID picker) — deferred to update() same as apply.
+    bool scanRequested_ = false;
+    bool scanInProgress_ = false;
 };
 
 }  // namespace provisioning

@@ -2,8 +2,10 @@
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <WiFi.h>
 
 #include "api/TokenGenerator.h"
+#include "provisioning/ScanResultsCodec.h"
 
 namespace provisioning {
 namespace {
@@ -16,12 +18,15 @@ constexpr char kTzUuid[] = "6e6b0004-b5a3-f393-e0a9-e50e24dcca9e";
 constexpr char kApplyUuid[] = "6e6b0005-b5a3-f393-e0a9-e50e24dcca9e";
 constexpr char kStatusUuid[] = "6e6b0006-b5a3-f393-e0a9-e50e24dcca9e";
 constexpr char kTokenUuid[] = "6e6b0007-b5a3-f393-e0a9-e50e24dcca9e";
+constexpr char kScanTriggerUuid[] = "6e6b0008-b5a3-f393-e0a9-e50e24dcca9e";
+constexpr char kScanResultsUuid[] = "6e6b0009-b5a3-f393-e0a9-e50e24dcca9e";
 
 constexpr uint32_t kTeardownDelayMs = 1500;  // let the app read the token first
 
 BleProvisioner* g_self = nullptr;
 NimBLECharacteristic* g_statusChar = nullptr;
 NimBLECharacteristic* g_tokenChar = nullptr;
+NimBLECharacteristic* g_scanResultsChar = nullptr;
 
 void notifyStatus(ProvStatus s) {
     if (g_statusChar != nullptr) {
@@ -51,6 +56,9 @@ class WriteCallbacks : public NimBLECharacteristicCallbacks {
                 break;
             case 'a':
                 g_self->onApplyCommand();
+                break;
+            case 'x':
+                g_self->onScanTriggerCommand();
                 break;
             default:
                 break;
@@ -111,16 +119,18 @@ void BleProvisioner::setupGatt() {
     const uint32_t readNotifyEnc =
         NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::NOTIFY;
 
-    static WriteCallbacks ssidCb('s'), passCb('p'), tzCb('t'), applyCb('a');
+    static WriteCallbacks ssidCb('s'), passCb('p'), tzCb('t'), applyCb('a'), scanCb('x');
     svc->createCharacteristic(kSsidUuid, writeEnc)->setCallbacks(&ssidCb);
     svc->createCharacteristic(kPassUuid, writeEnc)->setCallbacks(&passCb);
     svc->createCharacteristic(kTzUuid, writeEnc)->setCallbacks(&tzCb);
     svc->createCharacteristic(kApplyUuid, writeEnc)->setCallbacks(&applyCb);
+    svc->createCharacteristic(kScanTriggerUuid, writeEnc)->setCallbacks(&scanCb);
 
     g_statusChar = svc->createCharacteristic(kStatusUuid, readNotifyEnc);
     uint8_t initStatus = static_cast<uint8_t>(ProvStatus::kAdvertising);
     g_statusChar->setValue(&initStatus, 1);
     g_tokenChar = svc->createCharacteristic(kTokenUuid, readNotifyEnc);
+    g_scanResultsChar = svc->createCharacteristic(kScanResultsUuid, readNotifyEnc);
 
     // NimBLE 2.x starts services automatically when the server starts.
     NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
@@ -153,6 +163,12 @@ void BleProvisioner::onTzWrite(const char* value) {
 
 void BleProvisioner::onApplyCommand() {
     applyRequested_ = true;  // committed in update() on the main context
+}
+
+void BleProvisioner::onScanTriggerCommand() {
+    if (!scanInProgress_) {
+        scanRequested_ = true;  // started in update() on the main context
+    }
 }
 
 void BleProvisioner::commit() {
@@ -199,16 +215,71 @@ void BleProvisioner::update(uint32_t nowMs) {
         applyRequested_ = false;
         commit();
     }
+    if (scanRequested_) {
+        scanRequested_ = false;
+        startScan();
+    }
+    if (scanInProgress_) {
+        pollScan();
+    }
     if (teardownPending_ && static_cast<int32_t>(nowMs - teardownAtMs_) >= 0) {
         teardown();
+    }
+}
+
+void BleProvisioner::startScan() {
+    // Async so the control loop never blocks on radio scan time (NFR-1).
+    WiFi.scanNetworks(/*async=*/true, /*show_hidden=*/false);
+    scanInProgress_ = true;
+}
+
+void BleProvisioner::pollScan() {
+    const int16_t result = WiFi.scanComplete();
+    if (result == WIFI_SCAN_RUNNING) {
+        return;  // still in progress; check again next update()
+    }
+    scanInProgress_ = false;
+    if (result == WIFI_SCAN_FAILED) {
+        WiFi.scanDelete();
+        return;
+    }
+
+    // Copy each SSID into a fixed-size stack buffer immediately (never retain
+    // the Arduino String the WiFi driver returns) so the encoder only ever
+    // sees bounded C strings (NFR-9).
+    char ssidBuf[kMaxScanResults][network::kSsidSize];
+    const char* ssidPtrs[kMaxScanResults];
+    uint8_t found = 0;
+    const int total = result;
+    for (int i = 0; i < total && found < kMaxScanResults; ++i) {
+        String ssid = WiFi.SSID(i);
+        if (ssid.length() == 0) {
+            continue;  // skip hidden/blank SSIDs
+        }
+        snprintf(ssidBuf[found], sizeof(ssidBuf[found]), "%s", ssid.c_str());
+        ssidPtrs[found] = ssidBuf[found];
+        ++found;
+    }
+    WiFi.scanDelete();
+
+    uint8_t encoded[kScanResultsBufferSize];
+    const size_t len = encodeScanResults(ssidPtrs, found, encoded, sizeof(encoded));
+    if (g_scanResultsChar != nullptr && len > 0) {
+        g_scanResultsChar->setValue(encoded, len);
+        g_scanResultsChar->notify();
     }
 }
 
 void BleProvisioner::teardown() {
     teardownPending_ = false;
     active_ = false;
+    if (scanInProgress_) {
+        WiFi.scanDelete();
+        scanInProgress_ = false;
+    }
     g_statusChar = nullptr;
     g_tokenChar = nullptr;
+    g_scanResultsChar = nullptr;
     NimBLEDevice::deinit(/*clearAll=*/true);  // reclaim BLE RAM (AD-6)
     status_ = ProvStatus::kIdle;
 }
